@@ -15,6 +15,7 @@ import numpy as np
 from lxml import etree
 from matplotlib import colorbar, colors, pyplot as plt, ticker
 from pykml.factory import KML_ElementMaker as KML
+from pyproj import Transformer
 
 import mintpy
 from mintpy import subset
@@ -220,23 +221,120 @@ def write_kmz_file(out_file_base, kml_doc, data_files=None, res_files=None, keep
 
 
 ############################################################
+def reproject_utm2latlon(data, meta, max_num_pixel=4e6):
+    """Resample a 2D matrix from a UTM grid into a north-up grid in latitude / longitude.
+
+    A KML ground overlay is an image stretched over a box in latitude / longitude. A UTM
+    grid does not fill such a box: it is turned against the meridians by the grid convergence
+    and its sides are curved. Converting its corners only thus misplaces the pixels, by up to
+    kilometers. Resample the matrix instead, using the nearest neighbor.
+
+    Parameters: data          - 2D np.ndarray in size of (length, width)
+                meta          - dict, metadata of the input matrix, including:
+                                WIDTH/LENGTH   : required, matrix size
+                                X/Y_FIRST/STEP : required, in meters
+                                UTM_ZONE       : required, e.g. 11N
+                                REF_X/Y        : optional, column/row number of reference pixel
+                max_num_pixel - float, max number of pixels to convert at once, to limit the memory usage
+    Returns:    data          - 2D np.ndarray in float, resampled matrix, with NaN outside the input matrix
+                meta          - dict, metadata of the resampled matrix, in lat/lon
+    """
+    length, width = data.shape
+    x0, y0 = float(meta['X_FIRST']), float(meta['Y_FIRST'])
+    x_step, y_step = float(meta['X_STEP']), float(meta['Y_STEP'])
+
+    # use pyproj for the coordinate conversion, as it also works across the equator
+    epsg = int(ut.utm_zone2epsg_code(meta['UTM_ZONE']))
+    utm2ll = Transformer.from_crs(epsg, 4326, always_xy=True)
+    ll2utm = Transformer.from_crs(4326, epsg, always_xy=True)
+
+    # output extent: from the outline of the matrix, as its sides are curved in lat/lon
+    xs = x0 + x_step * np.arange(width + 1)
+    ys = y0 + y_step * np.arange(length + 1)
+    lons, lats = utm2ll.transform(
+        np.concatenate([xs, xs, np.full(length + 1, xs[0]), np.full(length + 1, xs[-1])]),
+        np.concatenate([np.full(width + 1, ys[0]), np.full(width + 1, ys[-1]), ys, ys]),
+    )
+    south, north = lats.min(), lats.max()
+
+    # count the longitude eastward from the west edge, to keep it continuous for a matrix
+    # across the antimeridian, where KML takes an east edge beyond 180 degrees
+    xc, yc = x0 + x_step * width / 2, y0 + y_step * length / 2
+    lon_c, lat_c = utm2ll.transform(xc, yc)
+    lons = (lons - lon_c + 180) % 360 - 180     # relative to the matrix center
+    west = (lon_c + lons.min() + 180) % 360 - 180
+    east = west + lons.max() - lons.min()
+
+    # output size: with the pixel size of the input matrix at its center
+    lon_step = abs((utm2ll.transform(xc + x_step, yc)[0] - lon_c + 180) % 360 - 180)
+    lat_step = abs(utm2ll.transform(xc, yc + y_step)[1] - lat_c)
+    out_width = int(np.ceil((east - west) / lon_step))
+    out_length = int(np.ceil((north - south) / lat_step))
+    lon_step = (east - west) / out_width
+    lat_step = (south - north) / out_length
+    print(f'resample the data from UTM zone {meta["UTM_ZONE"]} in ({length}, {width})'
+          f' into lat/lon in ({out_length}, {out_width})')
+
+    # resample: take the input pixel under the center of each output pixel
+    out_dtype = data.dtype if np.issubdtype(data.dtype, np.floating) else np.float32
+    out_data = np.full((out_length, out_width), np.nan, dtype=out_dtype)
+    lon = west + lon_step * (np.arange(out_width) + 0.5)
+    lat = north + lat_step * (np.arange(out_length) + 0.5)
+    num_row = max(1, int(max_num_pixel / out_width))
+    for r0 in range(0, out_length, num_row):
+        r1 = min(r0 + num_row, out_length)
+        x, y = ll2utm.transform(*np.meshgrid(lon, lat[r0:r1]))
+        row = np.floor((y - y0) / y_step)
+        col = np.floor((x - x0) / x_step)
+        flag = (row >= 0) & (row < length) & (col >= 0) & (col < width)
+        out_data[r0:r1][flag] = data[row[flag].astype(int), col[flag].astype(int)]
+
+    # metadata of the output matrix
+    meta = {**meta}
+    meta['LENGTH'], meta['WIDTH'] = str(out_length), str(out_width)
+    meta['YMAX'], meta['XMAX'] = str(out_length - 1), str(out_width - 1)
+    meta['Y_FIRST'], meta['X_FIRST'] = str(north), str(west)
+    meta['Y_STEP'], meta['X_STEP'] = str(lat_step), str(lon_step)
+    meta['Y_UNIT'] = meta['X_UNIT'] = 'degrees'
+    meta['EPSG'] = '4326'
+    meta.pop('UTM_ZONE')
+
+    # reference pixel: the output pixel under the center of the input one
+    if 'REF_Y' in meta.keys() and 'REF_X' in meta.keys():
+        ref_y, ref_x = int(meta['REF_Y']), int(meta['REF_X'])
+        if 0 <= ref_y < length and 0 <= ref_x < width:
+            ref_lon, ref_lat = utm2ll.transform(x0 + x_step * (ref_x + 0.5), y0 + y_step * (ref_y + 0.5))
+            ref_lon = west + (ref_lon - west) % 360
+            meta['REF_LAT'], meta['REF_LON'] = str(ref_lat), str(ref_lon)
+            meta['REF_Y'] = str(int(np.floor((ref_lat - north) / lat_step)))
+            meta['REF_X'] = str(int(np.floor((ref_lon - west) / lon_step)))
+        else:
+            # outside of the input matrix, e.g. of a subset: it would be inside of the output
+            # one otherwise, next to the input matrix, as the latter does not fill the former
+            for key in ['REF_Y', 'REF_X', 'REF_LAT', 'REF_LON']:
+                meta.pop(key, None)
+
+    return out_data, meta
+
+
 def write_kmz_overlay(data, meta, out_file, inps):
     """Generate Google Earth Overlay KMZ file for data in GEO coordinates.
     Parameters: data     - 2D np.array in int/float, data matrix to write
                 meta     - dict, containing the following attributes:
                            WIDTH/LENGTH      : required, file size
-                           X/Y_FIRST/STEP    : required, for lat/lon spatial converage
+                           X/Y_FIRST/STEP    : required, for lat/lon or UTM spatial converage
+                           UTM_ZONE          : optional, for data in UTM coordinates
                            REF_X/Y           : optional, column/row number of reference pixel
                 out_file - string, output file name
                 inps     - Namespace, optional, input options for display
     Returns:    kmz_file - string, output KMZ filename
     """
 
-    south, north, west, east = ut.four_corners(meta)
-    # convert from UTM to WGS84 when necessary, as KML only natively supports WGS84
+    # resample the data from UTM into lat/lon when necessary, as KML only natively supports
+    # WGS84: the LatLonBox below is a box in lat/lon, which a UTM grid does not fill
     if "UTM_ZONE" in meta.keys():
-        north, east = ut.utm2latlon(meta, east, north)
-        south, west = ut.utm2latlon(meta, west, south)
+        data, meta = reproject_utm2latlon(data, meta)
+    south, north, west, east = ut.four_corners(meta)
 
     # 1. Make PNG file - Data
     print('plotting data ...')
@@ -252,10 +350,13 @@ def write_kmz_overlay(data, meta, out_file, inps):
     ax.imshow(data, vmin=inps.vlim[0], vmax=inps.vlim[1], cmap=inps.colormap,
               aspect='auto', interpolation='nearest')
 
-    # Plot - reference pixel
+    # Plot - reference pixel, if it is in the data matrix, i.e. not left out by a subset
+    width = int(meta['WIDTH'])
+    length = int(meta['LENGTH'])
     rx = meta.get('REF_X', None)
     ry = meta.get('REF_Y', None)
-    if inps.disp_ref_pixel and rx is not None and ry is not None:
+    if (inps.disp_ref_pixel and rx is not None and ry is not None
+            and 0 <= int(rx) < width and 0 <= int(ry) < length):
         ax.plot(int(rx), int(ry), inps.ref_marker,
                 color=inps.ref_marker_color,
                 ms=inps.ref_marker_size)
@@ -265,8 +366,6 @@ def write_kmz_overlay(data, meta, out_file, inps):
 
     # imshow() puts the pixel centers on the integers, so the matrix spans from -0.5 to
     # size-0.5. Show exactly that extent, as the LatLonBox below is the outer edge of it.
-    width = int(meta['WIDTH'])
-    length = int(meta['LENGTH'])
     ax.set_xlim([-0.5, width - 0.5])
     ax.set_ylim([length - 0.5, -0.5])
 
