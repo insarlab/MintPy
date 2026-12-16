@@ -121,7 +121,12 @@ def run_geocode(inps):
                 data = res_obj.run_resample(src_data=data, box_ind=i)
 
                 # write / save block data
-                if data.ndim == 3:
+                if data.ndim == 4:
+                    block = [0, data.shape[0],
+                             0, data.shape[1],
+                             dest_box[1], dest_box[3],
+                             dest_box[0], dest_box[2]]
+                elif data.ndim == 3:
                     block = [0, data.shape[0],
                              dest_box[1], dest_box[3],
                              dest_box[0], dest_box[2]]
