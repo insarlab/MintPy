@@ -59,7 +59,11 @@ def _check_4d_covariance(tmp_path, lalo_step=0.01, extra_args=()):
     geo_stack = _geocode(stack_file, geom_file, stack_dir, lalo_step, extra_args)
 
     assert geo_cov.shape == (NUM_DATE, NUM_DATE) + geo_stack.shape[1:]
-    assert np.isfinite(geo_cov).any()
+    # nearest-neighbour resampling: every geocoded value is one of the input values (all > 0),
+    # so an output of fill zeros fails here
+    valid = np.isfinite(geo_cov)
+    assert valid.any()
+    assert np.isin(geo_cov[valid], cov).all()
     np.testing.assert_array_equal(geo_cov, geo_stack.reshape(geo_cov.shape))
 
 
