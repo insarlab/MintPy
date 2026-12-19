@@ -39,12 +39,9 @@ def _geocode(in_file, geom_file, out_dir, lalo_step, extra_args=()):
 
 
 def _check_4d_covariance(tmp_path, lalo_step=0.01, extra_args=()):
-    """
-    Geocode a 4D covariance file and compare it with the same data as 3D.
-
-    The covariance (date, date, row, col) differs at every pixel. It is compared with the
-    same data geocoded as an ordinary 3D time-series of NUM_DATE**2 layers.
-    """
+    """Geocode a 4D covariance file and compare it with its 3D form."""
+    # The covariance (date, date, row, col) differs at every pixel. It is compared with the
+    # same data geocoded as an ordinary 3D time-series of NUM_DATE**2 layers.
     geom_file = tmp_path / 'geometryRadar.h5'
     _write_radar_geometry(geom_file)
     rng = np.random.default_rng(0)
