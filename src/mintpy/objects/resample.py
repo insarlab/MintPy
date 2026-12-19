@@ -177,12 +177,14 @@ class resample:
 
 
     def run_resample(self, src_data, box_ind=0, print_msg=True):
-        """Run interpolation operation for input 2D/3D data
-        Parameters: src_data   - 2D/3D np.array, source data to be resampled
+        """Run interpolation operation for input 2D/3D/4D data
+        Parameters: src_data   - 2D/3D/4D np.array, source data to be resampled
+                                 4D data, e.g. the time-series covariance in (date, date, row, col),
+                                 is resampled as 3D data and reshaped back.
                     box_ind    - int, index of the current box of interest
                                  for multiple boxes with pyresample only
                     print_msg  - bool
-        Returns:    dest_data  - 2D/3D np.array, resampled data
+        Returns:    dest_data  - 2D/3D/4D np.array, resampled data
         """
         vprint = print if print_msg else lambda *args, **kwargs: None
 
@@ -196,6 +198,12 @@ class resample:
         elif src_data.dtype not in float_types and np.isnan(fill_value):
             fill_value = 0
             vprint('input source data is NOT float, change fill_value from NaN to 0.')
+
+        # 4D --> 3D: merge the two leading dimensions
+        shape_lead = None
+        if len(src_data.shape) == 4:
+            shape_lead = src_data.shape[:2]
+            src_data = src_data.reshape(-1, src_data.shape[2], src_data.shape[3])
 
         # run resampling
         kwargs = dict(
@@ -235,6 +243,10 @@ class resample:
                 prog_bar.close()
             else:
                 dest_data = self.run_regular_grid_interpolator(src_data=src_data, **kwargs)
+
+        # 3D --> 4D
+        if shape_lead is not None:
+            dest_data = dest_data.reshape(shape_lead + dest_data.shape[1:])
 
         return dest_data
 
