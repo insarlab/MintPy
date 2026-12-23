@@ -161,9 +161,10 @@ def extract_metadata4interferogram(fname, sensor_name=None, geo_meta=None):
         s_par_file = None
         print('\nERROR: Can not find secondary date .par file, it supposed to be like: '+s_par_files)
 
-    try:
-        off_file = ut.get_file_list(off_files)[0]
-    except FileNotFoundError:
+    off_file_list = ut.get_file_list(off_files)
+    if off_file_list:
+        off_file = off_file_list[0]
+    else:
         off_file = file_dir+'/'+date12+lks+'.off'
         run_gamma_command(['create_offset', m_par_file, s_par_file, off_file, '1', '1', '1', '0'])
 
