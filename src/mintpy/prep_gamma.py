@@ -7,6 +7,8 @@
 
 import os
 import re
+import shlex
+import subprocess
 
 import numpy as np
 
@@ -19,6 +21,20 @@ PAR_EXT_LIST = ['.amp.par', '.ramp.par', '.mli.par']
 
 
 ######################################## Sub Functions ############################################
+def run_gamma_command(cmd, out_file=None):
+    """Run a GAMMA program without a shell, so that special characters in file names are safe.
+
+    Parameters: cmd      - list(str), program name and its arguments
+                out_file - str, path of the file to save the standard output, None to not save it
+    """
+    print(shlex.join(cmd) + (f' > {shlex.quote(out_file)}' if out_file else ''))
+    if out_file:
+        with open(out_file, 'w') as f:
+            subprocess.run(cmd, stdout=f)
+    else:
+        subprocess.run(cmd)
+
+
 def get_perp_baseline(m_par_file, s_par_file, off_file, atr_dict={}):
     """Get perpendicular baseline info from reference/secondary par file and off file.
     Parameters: m_par_file - str, path, reference parameter file, i.e. 130118_4rlks.amp.par
@@ -38,17 +54,8 @@ def get_perp_baseline(m_par_file, s_par_file, off_file, atr_dict={}):
     # Call Gamma command to calculate Bperp
     if not os.path.isfile(base_perp_file) or os.stat(base_perp_file).st_size == 0:
         if not os.path.isfile(baseline_file) or os.stat(baseline_file).st_size == 0:
-            baseCmd = 'base_orbit {} {} {}'.format(m_par_file,
-                                                   s_par_file,
-                                                   baseline_file)
-            print(baseCmd)
-            os.system(baseCmd)
-        bperpCmd = 'base_perp {} {} {} > {}'.format(baseline_file,
-                                                    m_par_file,
-                                                    off_file,
-                                                    base_perp_file)
-        print(bperpCmd)
-        os.system(bperpCmd)
+            run_gamma_command(['base_orbit', m_par_file, s_par_file, baseline_file])
+        run_gamma_command(['base_perp', baseline_file, m_par_file, off_file], out_file=base_perp_file)
 
     # Read bperp txt file
     bperp_list = []
@@ -85,16 +92,14 @@ def get_lalo_ref(m_par_file, atr_dict={}):
     if not os.path.isfile(m_corner_file):
         # generate *.corner_full file
         if not os.path.isfile(m_corner_full_file):
-            cornerCmd = 'SLC_corners {} > {}'.format(m_par_file,
-                                                     m_corner_full_file)
-            print(cornerCmd)
-            os.system(cornerCmd)
+            run_gamma_command(['SLC_corners', m_par_file], out_file=m_corner_full_file)
 
-        # convert *.corner_full to *.corner
-        extractCmd = "awk 'NR==3,NR==6 {print $3,$6} ' "
-        extractCmd += f"{m_corner_full_file} > {m_corner_file}"
-        print(extractCmd)
-        os.system(extractCmd)
+        # convert *.corner_full to *.corner: column 3 (lat) and 6 (lon) of line 3-6
+        print(f'extract {m_corner_file} from {m_corner_full_file}')
+        with open(m_corner_full_file) as f:
+            corners = [line.split() for line in f.readlines()[2:6]]
+        with open(m_corner_file, 'w') as f:
+            f.writelines(f'{c[2]} {c[5]}\n' for c in corners)
 
     # Read corner txt file
     lalo_ref = np.loadtxt(m_corner_file, dtype=bytes).astype(str)
@@ -156,13 +161,12 @@ def extract_metadata4interferogram(fname, sensor_name=None, geo_meta=None):
         s_par_file = None
         print('\nERROR: Can not find secondary date .par file, it supposed to be like: '+s_par_files)
 
-    try:
-        off_file = ut.get_file_list(off_files)[0]
-    except FileNotFoundError:
+    off_file_list = ut.get_file_list(off_files)
+    if off_file_list:
+        off_file = off_file_list[0]
+    else:
         off_file = file_dir+'/'+date12+lks+'.off'
-        offCmd = f'create_offset {m_par_file} {s_par_file} {off_file} 1 1 1 0'
-        print(offCmd)
-        os.system(offCmd)
+        run_gamma_command(['create_offset', m_par_file, s_par_file, off_file, '1', '1', '1', '0'])
 
     par_dict = readfile.read_gamma_par(m_par_file)
     off_dict = readfile.read_gamma_par(off_file)
